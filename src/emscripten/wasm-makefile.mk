@@ -15,7 +15,8 @@ ifeq ($(ASMJS),yes)
 	ssse3 = no
 	sse41 = no
 else
-	EM_CXXFLAGS += -msimd128
+	# peck-engine: relaxed SIMD, for the dot product Stockfish already has a path for (nnue/simd.h).
+	EM_CXXFLAGS += -msimd128 -mrelaxed-simd
 	# CPU settings
 	popcnt = yes
 	sse = yes
@@ -110,8 +111,8 @@ ifeq ($(WASM_SINGLE_THREADED),yes)
 	#EM_LDFLAGS += -s EXPORTED_FUNCTIONS="['_stop', '_ponderhit', '_main']"
 	# Add a second pre-js file.
 	#EM_LDFLAGS  += --pre-js emscripten/pre-single-threaded.js
-	EM_LDFLAGS  += -s ASYNCIFY=1
-	EM_LDFLAGS  += -s ASYNCIFY_STACK_SIZE=10485760
+	# peck-engine: no Asyncify. A search runs to its end, and `stop` cannot interrupt it.
+	EM_LDFLAGS  += -s ASYNCIFY=0
 	#NOTE: Single-threaded uses the on-demand command() ccall (process_command),
 	#NOT the glue queue / loop() design (there is no (proxy) main thread). So
 	#glue.cpp is not needed and _command (not _uci) is exported.

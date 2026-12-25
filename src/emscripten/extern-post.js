@@ -117,7 +117,8 @@ if (isPthreadWorker) {
             ///engine pushes commands onto the glue queue (uci() in glue.cpp),
             ///which uciP->loop() on the (proxy) main thread consumes.
             var fn = IS_ASYNCIFY ? "command" : "uci";
-            engine.ccall(fn, null, ["string"], [cmd], {async: IS_ASYNCIFY && /^go\b/.test(cmd)});
+            /// peck-engine: never async, as the single-threaded engine is built without Asyncify.
+            engine.ccall(fn, null, ["string"], [cmd]);
             ///NOTE: The engine must be fully initialized before we can close the Pthreads. so we have to check this here, not in onmessage.sendCommand
             if (cmd === "quit") {
                 /// Close the Pthreads.

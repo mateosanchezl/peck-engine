@@ -50,10 +50,6 @@
 #include "uci.h"
 #include "ucioption.h"
 
-#ifdef __EMSCRIPTEN_SINGLE_THREADED__
-    #include <emscripten.h>
-#endif
-
 namespace Stockfish {
 
 static constexpr std::array<int, 16> lmrDivisor = {3637, 2787, 2761, 2939, 3171, 3347, 3147, 2762,
@@ -72,14 +68,30 @@ using namespace Search;
 
 namespace {
 
-#ifdef __EMSCRIPTEN_SINGLE_THREADED__
-TimePoint lastElapsed;
-#endif
-
 constexpr u64 NODES_LIMIT_OUTPUT = 10'000'000;
 
 constexpr int SEARCHEDLIST_CAPACITY = 32;
 using SearchedList                  = ValueList<Move, SEARCHEDLIST_CAPACITY>;
+
+// peck-engine: calls f with the first raw value of every (type, promotion piece,
+// from square) row that a move can fall in: any normal move, promotions from the
+// 2nd and 7th rank, en passant from the 4th and 5th, castling from the 1st and 8th.
+template<typename F>
+void for_each_move_row(F f) {
+    const auto rows = [&](int base, int rank) {
+        for (int file = 0; file < FILE_NB; ++file)
+            f(base + (rank * FILE_NB + file) * SQUARE_NB);
+    };
+    for (int r = RANK_1; r <= RANK_8; ++r)
+        rows(NORMAL, r);
+    for (int pt = 0; pt < 4; ++pt)
+        for (int r : {RANK_2, RANK_7})
+            rows(PROMOTION + (pt << 12), r);
+    for (int r : {RANK_4, RANK_5})
+        rows(EN_PASSANT, r);
+    for (int r : {RANK_1, RANK_8})
+        rows(CASTLING, r);
+}
 
 // (*Scalers):
 // The values with Scaler asterisks have proven non-linear scaling.
@@ -197,10 +209,6 @@ void Search::Worker::ensure_network_replicated() {
 }
 
 void Search::Worker::start_searching() {
-
-#ifdef __EMSCRIPTEN_SINGLE_THREADED__
-    lastElapsed = 0;
-#endif
 
     accumulatorStack.reset();
 
@@ -337,11 +345,17 @@ bool Search::Worker::iterative_deepening() {
     int  searchAgainCounter = 0;
     bool uciPvSent          = false;
 
-    lowPlyHistory.fill(102);
-
-    for (Color c : {WHITE, BLACK})
-        for (int i = 0; i < UINT_16_HISTORY_SIZE; i++)
-            mainHistory[c][i] = mainHistory[c][i] * 729 / 1024;
+    // peck-engine: both tables are indexed by a raw move, and most raw values are no
+    // move at all. Refreshing only the rows that moves use changes no search, and lets
+    // a very short one start much sooner.
+    for_each_move_row([this](int row) {
+        for (int ply = 0; ply < LOW_PLY_HISTORY_SIZE; ++ply)
+            for (int i = row; i < row + SQUARE_NB; ++i)
+                lowPlyHistory[ply][i] = 102;
+        for (Color c : {WHITE, BLACK})
+            for (int i = row; i < row + SQUARE_NB; ++i)
+                mainHistory[c][i] = mainHistory[c][i] * 729 / 1024;
+    });
 
     // Iterative deepening loop until requested to stop or the target depth is reached
     while (rootDepth + 1 < MAX_PLY && !threads.stop
@@ -2128,13 +2142,6 @@ void SearchManager::check_time(Search::Worker& worker) {
 
     TimePoint elapsed = tm.elapsed([&worker]() { return worker.threads.nodes_searched(); });
     TimePoint tick    = worker.limits.startTime + elapsed;
-
-#ifdef __EMSCRIPTEN_SINGLE_THREADED__
-    if (elapsed - lastElapsed >= 45) {
-        lastElapsed = elapsed;
-        emscripten_sleep(0);
-    }
-#endif
 
     if (tick - lastInfoTime >= 1000)
     {
