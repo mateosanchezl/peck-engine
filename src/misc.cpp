@@ -145,7 +145,7 @@ class Logger {
 std::string engine_version_info() {
     std::stringstream ss;
     // peck-engine: this is a modified Stockfish, and says so.
-    ss << "Stockfish " << version << " (modified: peck-engine 1.0.0)" << std::setfill('0');
+    ss << "Stockfish " << version << " (modified: peck-engine 1.1.0)" << std::setfill('0');
 
 #ifndef __ENGINE_VERSION__
 

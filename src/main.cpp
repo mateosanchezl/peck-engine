@@ -17,6 +17,7 @@
 */
 
 #include <iostream>
+#include <algorithm>
 #include <memory>
 #include <utility>
 
@@ -27,6 +28,52 @@
 #include "uci.h"
 
 using namespace Stockfish;
+
+#ifdef __EMSCRIPTEN_SINGLE_THREADED__
+    #include <emscripten.h>
+    #include <streambuf>
+    #include <string>
+
+// peck-engine: hands each finished line to JavaScript in one call. Emscripten's own
+// stdout goes through its file system, one character at a time.
+EM_JS_DEPS(peck_print, "$UTF8ToString");
+EM_JS(void, peck_print, (const char* line, int length), { Module["print"](UTF8ToString(line, length)); });
+
+namespace {
+class LineBuffer: public std::streambuf {
+    std::string line;
+
+    void add(const char* s, std::streamsize n) {
+        for (const char *end = s + n; s != end;)
+        {
+            const char* newline = std::find(s, end, '\n');
+            line.append(s, newline);
+            if (newline == end)
+                return;
+            s = newline + 1;
+            // A search's lines go out as one message: posting each costs more than printing it.
+            if (line.compare(line.rfind('\n') + 1, 10, "info depth") == 0)
+            {
+                line += '\n';
+                continue;
+            }
+            peck_print(line.data(), int(line.size()));
+            line.clear();
+        }
+    }
+    std::streamsize xsputn(const char* s, std::streamsize n) override {
+        add(s, n);
+        return n;
+    }
+    int_type overflow(int_type c) override {
+        const char ch = traits_type::to_char_type(c);
+        if (!traits_type::eq_int_type(c, traits_type::eof()))
+            add(&ch, 1);
+        return traits_type::not_eof(c);
+    }
+};
+}
+#endif
 
 #ifdef __EMSCRIPTEN__
 UCIEngine* uciP; // Create a global pointer to the UCI object
@@ -44,6 +91,9 @@ __attribute__((used)) // keep main alive
 #endif
 
 int main(int argc, char* argv[]) {
+#ifdef __EMSCRIPTEN_SINGLE_THREADED__
+    std::cout.rdbuf(new LineBuffer);
+#endif
     std::cout << engine_info() << std::endl;
 
     Attacks::init();

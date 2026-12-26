@@ -351,6 +351,19 @@ class Worker {
     CapturePieceToHistory           captureHistory;
     CorrectionHistory<Continuation> continuationCorrectionHistory;
 
+    // peck-engine: the 64-entry rows and [piece][to] tables written to since they
+    // last held one known value, so that a new search or game only refills those.
+    MultiArray<bool, COLOR_NB, UINT_16_HISTORY_SIZE / 64>             mainHistoryUsed;
+    MultiArray<bool, LOW_PLY_HISTORY_SIZE, UINT_16_HISTORY_SIZE / 64> lowPlyHistoryUsed;
+    std::array<bool, 4 * PIECE_NB * SQUARE_NB>                        continuationHistoryUsed;
+    std::array<bool, PIECE_NB * SQUARE_NB>                            continuationCorrectionUsed;
+    bool                                                              cleared = false;
+
+    void update_main_history(Color c, Move m, int bonus) {
+        mainHistoryUsed[c][m.raw() / 64] = true;
+        mainHistory[c][m.raw()] << bonus;
+    }
+
     TTMoveHistory    ttMoveHistory;
     SharedHistories& sharedHistory;
     ContinuationHistory (&continuationHistory)[2][2];

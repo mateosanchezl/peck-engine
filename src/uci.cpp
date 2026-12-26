@@ -723,30 +723,28 @@ void UCIEngine::on_update_no_moves(const Engine::InfoShort& info) {
 }
 
 void UCIEngine::on_update_full(const Engine::InfoFull& info, bool showWDL) {
-    std::stringstream ss;
-
-    ss << "info";
-    ss << " depth " << info.depth                 //
-       << " seldepth " << info.selDepth           //
-       << " multipv " << info.multiPV             //
-       << " score " << format_score(info.score);  //
+    // peck-engine: one string, as a stream per line costs a short search dearly.
+    std::string s = "info depth " + std::to_string(info.depth);
+    s.append(" seldepth ").append(std::to_string(info.selDepth));
+    s.append(" multipv ").append(std::to_string(info.multiPV));
+    s.append(" score ").append(format_score(info.score));
 
     if (!info.bound.empty())
-        ss << " " << info.bound;
+        s.append(" ").append(info.bound);
 
     if (showWDL)
-        ss << " wdl " << info.wdl;
+        s.append(" wdl ").append(info.wdl);
 
-    ss << " nodes " << info.nodes        //
-       << " nps " << info.nps            //
-       << " hashfull " << info.hashfull  //
+    s.append(" nodes ").append(std::to_string(info.nodes));
+    s.append(" nps ").append(std::to_string(info.nps));
+    s.append(" hashfull ").append(std::to_string(info.hashfull));
 #ifndef __NO_SYZYGY__
-       << " tbhits " << info.tbHits      //
+    s.append(" tbhits ").append(std::to_string(info.tbHits));
 #endif
-       << " time " << info.timeMs        //
-       << " pv " << info.pv;             //
+    s.append(" time ").append(std::to_string(info.timeMs));
+    s.append(" pv ").append(info.pv);
 
-    sync_cout << ss.str() << sync_endl;
+    sync_cout << s << sync_endl;
 }
 
 void UCIEngine::on_iter(const Engine::InfoIter& info) {

@@ -17,9 +17,11 @@ const SEARCHES = [["depth 1", 1], ["nodes 700", 1], ["nodes 2500", 2], ["nodes 2
 async function answers(file) {
   const engine = require(path.resolve(file))();
   let lines = [], done;
-  engine.listener = (line) => {
-    lines.push(line);
-    if (line === "uciok" || line.startsWith("bestmove")) done();
+  engine.listener = (message) => {
+    // peck-engine sends the lines of one search together.
+    const received = message.split("\n");
+    lines.push(...received);
+    if (/^(uciok|bestmove)/.test(received.at(-1))) done();
   };
   const until = (command) => new Promise((resolve) => { done = resolve; engine.processCommand(command); });
   await until("uci");

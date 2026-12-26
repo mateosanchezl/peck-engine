@@ -3,7 +3,7 @@
  * https://github.com/nmrugg/stockfish.js
  * License: GPLv3
  *
- * MODIFIED: this is peck-engine 1.0.0 (2026-12-25), not an official Stockfish or Stockfish.js build.
+ * MODIFIED: this is peck-engine 1.1.0 (2026-12-25), not an official Stockfish or Stockfish.js build.
  * Changes and full source: https://github.com/mateosanchezl/peck-engine
  *
  * Based on Stockfish (c) T. Romstad, M. Costalba, J. Kiiski, G. Linscott and other contributors.

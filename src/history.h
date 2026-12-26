@@ -27,7 +27,8 @@
 #include <cstdint>
 #include <cstdlib>
 #include <limits>
-#include <type_traits>  // IWYU pragma: keep
+#include <type_traits>
+#include <vector>  // IWYU pragma: keep
 
 #include "memory.h"
 #include "misc.h"
@@ -96,7 +97,25 @@ struct DynStats {
     explicit DynStats(usize s) {
         size = s * SizeMultiplier;
         data = make_unique_large_page<T[]>(size);
+        used.assign(size / BlockSize, true);
     }
+    // peck-engine: refills only the BlockSize-entry blocks written to since the last call.
+    static constexpr usize BlockSize = std::max<usize>(1, 1024 / sizeof(T));
+    void clear_used(int value) {
+        for (usize block = 0; block < used.size(); ++block)
+            if (used[block])
+            {
+                used[block] = false;
+                for (usize i = block * BlockSize; i < (block + 1) * BlockSize; ++i)
+                    data[i].fill(value);
+            }
+    }
+    T& to_write(usize index) {
+        assert(index < size);
+        used[index / BlockSize] = true;
+        return data.get()[index];
+    }
+
     // Sets all values in the range to 0
     void clear_range(int value, usize threadIdx, usize numaTotal) {
         usize start = u64(threadIdx) * size / numaTotal;
@@ -119,6 +138,7 @@ struct DynStats {
    private:
     usize             size;
     LargePagePtr<T[]> data;
+    std::vector<u8>   used;
 };
 
 // ButterflyHistory records how often quiet moves have been successful or unsuccessful
@@ -218,21 +238,21 @@ struct SharedHistories {
     usize get_size() const { return sizeMinus1 + 1; }
 
     auto& pawn_entry(const Position& pos) {
-        return pawnHistory[pos.pawn_key() & pawnHistSizeMinus1];
+        return pawnHistory.to_write(pos.pawn_key() & pawnHistSizeMinus1);
     }
     const auto& pawn_entry(const Position& pos) const {
         return pawnHistory[pos.pawn_key() & pawnHistSizeMinus1];
     }
 
     auto& pawn_correction_entry(const Position& pos) {
-        return correctionHistory[pos.pawn_key() & sizeMinus1];
+        return correctionHistory.to_write(pos.pawn_key() & sizeMinus1);
     }
     const auto& pawn_correction_entry(const Position& pos) const {
         return correctionHistory[pos.pawn_key() & sizeMinus1];
     }
 
     auto& minor_piece_correction_entry(const Position& pos) {
-        return correctionHistory[pos.minor_piece_key() & sizeMinus1];
+        return correctionHistory.to_write(pos.minor_piece_key() & sizeMinus1);
     }
     const auto& minor_piece_correction_entry(const Position& pos) const {
         return correctionHistory[pos.minor_piece_key() & sizeMinus1];
@@ -240,7 +260,7 @@ struct SharedHistories {
 
     template<Color c>
     auto& nonpawn_correction_entry(const Position& pos) {
-        return correctionHistory[pos.non_pawn_key(c) & sizeMinus1];
+        return correctionHistory.to_write(pos.non_pawn_key(c) & sizeMinus1);
     }
     template<Color c>
     const auto& nonpawn_correction_entry(const Position& pos) const {

@@ -70,6 +70,13 @@ namespace {
 
 constexpr u64 NODES_LIMIT_OUTPUT = 10'000'000;
 
+// peck-engine: root moves are large and mostly still in order.
+template<typename It>
+void sort_root_moves(It begin, It end) {
+    if (!std::is_sorted(begin, end))
+        std::stable_sort(begin, end);
+}
+
 constexpr int SEARCHEDLIST_CAPACITY = 32;
 using SearchedList                  = ValueList<Move, SEARCHEDLIST_CAPACITY>;
 
@@ -145,6 +152,10 @@ void update_correction_history(const Position& pos,
     {
         const Square to = m.to_sq();
         const Piece  pc = pos.piece_on(to);
+        for (int i : {2, 4})
+            workerThread
+              .continuationCorrectionUsed[(ss - i)->continuationCorrectionHistory
+                                          - &workerThread.continuationCorrectionHistory[0][0]] = true;
         (*(ss - 2)->continuationCorrectionHistory)[pc][to] << bonus * 130 / 128;
         (*(ss - 4)->continuationCorrectionHistory)[pc][to] << bonus * 70 / 128;
     }
@@ -154,7 +165,7 @@ void update_correction_history(const Position& pos,
 Value value_draw(usize nodes) { return VALUE_DRAW - 1 + Value(nodes & 0x2); }
 Value value_to_tt(Value v, int ply);
 Value value_from_tt(Value v, int ply, int r50c);
-void  update_continuation_histories(Stack* ss, Piece pc, Square to, int bonus);
+void  update_continuation_histories(Search::Worker& w, Stack* ss, Piece pc, Square to, int bonus);
 void  update_quiet_histories(
    const Position& pos, Stack* ss, Search::Worker& workerThread, Move move, int bonus);
 void update_all_stats(const Position& pos,
@@ -350,11 +361,21 @@ bool Search::Worker::iterative_deepening() {
     // a very short one start much sooner.
     for_each_move_row([this](int row) {
         for (int ply = 0; ply < LOW_PLY_HISTORY_SIZE; ++ply)
-            for (int i = row; i < row + SQUARE_NB; ++i)
-                lowPlyHistory[ply][i] = 102;
+            if (std::exchange(lowPlyHistoryUsed[ply][row / 64], false))
+                for (int i = row; i < row + SQUARE_NB; ++i)
+                    lowPlyHistory[ply][i] = 102;
         for (Color c : {WHITE, BLACK})
-            for (int i = row; i < row + SQUARE_NB; ++i)
-                mainHistory[c][i] = mainHistory[c][i] * 729 / 1024;
+            if (mainHistoryUsed[c][row / 64])
+            {
+                int left = 0;
+                for (int i = row; i < row + SQUARE_NB; ++i)
+                {
+                    const int v       = mainHistory[c][i] * 729 / 1024;
+                    mainHistory[c][i] = v;
+                    left |= v;
+                }
+                mainHistoryUsed[c][row / 64] = left != 0;  // all zeros stay zeros
+            }
     });
 
     // Iterative deepening loop until requested to stop or the target depth is reached
@@ -428,7 +449,7 @@ bool Search::Worker::iterative_deepening() {
                 // and we want to keep the same order for all the moves except the
                 // new PV that goes to the front. Note that in the case of MultiPV
                 // search the already searched PV lines are preserved.
-                std::stable_sort(rootMoves.begin() + pvIdx, rootMoves.begin() + pvLast);
+                sort_root_moves(rootMoves.begin() + pvIdx, rootMoves.begin() + pvLast);
 
                 // If search has been stopped, we break immediately. Sorting is
                 // safe because RootMoves is still valid, although it refers to
@@ -518,7 +539,7 @@ bool Search::Worker::iterative_deepening() {
             }
 
             // Sort the PV lines searched so far and update the GUI
-            std::stable_sort(rootMoves.begin() + pvFirst, rootMoves.begin() + pvIdx + 1);
+            sort_root_moves(rootMoves.begin() + pvFirst, rootMoves.begin() + pvIdx + 1);
 
             if (mainThread && !threads.stop && (pvIdx + 1 == multiPV || nodes > NODES_LIMIT_OUTPUT))
             {
@@ -716,26 +737,38 @@ void Search::Worker::undo_null_move(Position& pos) { pos.undo_null_move(); }
 
 // Reset histories, usually before a new game
 void Search::Worker::clear() {
-    mainHistory.fill(-5);
+    // peck-engine: after the first time, only what was used is filled again.
+    if (!cleared)
+    {
+        cleared = true;
+        lowPlyHistoryUsed.fill(true);
+        continuationHistoryUsed.fill(true);
+        continuationCorrectionUsed.fill(true);
+        mainHistory.fill(-5);
+    }
+    else
+        for_each_move_row([this](int row) {
+            for (Color c : {WHITE, BLACK})
+                for (int i = row; i < row + SQUARE_NB; ++i)
+                    mainHistory[c][i] = -5;
+        });
+    mainHistoryUsed.fill(true);
     captureHistory.fill(-742);
 
     // Each thread clears its part of the dynamically-sized shared histories.
     // The constant-size continuation history is initialized by thread 0 of each NUMA node.
-    sharedHistory.correctionHistory.clear_range(-5, numaThreadIdx, numaTotal);
-    sharedHistory.pawnHistory.clear_range(-1338, numaThreadIdx, numaTotal);
+    sharedHistory.correctionHistory.clear_used(-5);
+    sharedHistory.pawnHistory.clear_used(-1338);
 
-    if (numaThreadIdx == 0)
-        for (bool inCheck : {false, true})
-            for (StatsType c : {NoCaptures, Captures})
-                for (auto& to : continuationHistory[inCheck][c])
-                    for (auto& h : to)
-                        h.fill(-586);
+    for (usize i = 0; i < continuationHistoryUsed.size(); ++i)
+        if (std::exchange(continuationHistoryUsed[i], false))
+            (&continuationHistory[0][0][0][0])[i].fill(-586);
 
     ttMoveHistory = 0;
 
-    for (auto& to : continuationCorrectionHistory)
-        for (auto& h : to)
-            h.fill(5);
+    for (usize i = 0; i < continuationCorrectionUsed.size(); ++i)
+        if (std::exchange(continuationCorrectionUsed[i], false))
+            (&continuationCorrectionHistory[0][0])[i].fill(5);
 
     for (usize i = 1; i < reductions.size(); ++i)
         reductions[i] = int(2872 / 128.0 * std::log(i));
@@ -913,7 +946,7 @@ Value Search::Worker::search(
 
             // Extra penalty for early quiet moves of the previous ply
             if (prevSq != SQ_NONE && (ss - 1)->moveCount < 5 && !priorCapture)
-                update_continuation_histories(ss - 1, pos.piece_on(prevSq), prevSq, -2210);
+                update_continuation_histories(*this, ss - 1, pos.piece_on(prevSq), prevSq, -2210);
         }
 
         // Partial workaround for the graph history interaction problem.
@@ -1009,7 +1042,7 @@ Value Search::Worker::search(
     if (((ss - 1)->currentMove).is_ok() && !(ss - 1)->inCheck && !priorCapture)
     {
         int evalDiff = std::clamp(-int((ss - 1)->staticEval + ss->staticEval), -189, 194) + 60;
-        mainHistory[~us][((ss - 1)->currentMove).raw()] << evalDiff * 11;
+        update_main_history(~us, (ss - 1)->currentMove, evalDiff * 11);
         if (!ttHit && type_of(pos.piece_on(prevSq)) != PAWN
             && ((ss - 1)->currentMove).type_of() != PROMOTION)
             sharedHistory.pawn_entry(pos)[pos.piece_on(prevSq)][prevSq] << evalDiff * 13;
@@ -1417,7 +1450,7 @@ moves_loop:  // When in check, search starts here
                     value = -search<NonPV>(pos, ss + 1, -(alpha + 1), -alpha, newDepth, !cutNode);
 
                 // Post LMR continuation history updates
-                update_continuation_histories(ss, movedPiece, move.to_sq(), 1334);
+                update_continuation_histories(*this, ss, movedPiece, move.to_sq(), 1334);
             }
         }
 
@@ -1621,10 +1654,10 @@ moves_loop:  // When in check, search starts here
         // multipliers larger than 900
         const int scaledBonus = std::min(150 * depth - 85, 1337) * bonusScale;
 
-        update_continuation_histories(ss - 1, pos.piece_on(prevSq), prevSq,
+        update_continuation_histories(*this, ss - 1, pos.piece_on(prevSq), prevSq,
                                       scaledBonus * 263 / 16384);
 
-        mainHistory[~us][((ss - 1)->currentMove).raw()] << scaledBonus * 215 / 32768;
+        update_main_history(~us, (ss - 1)->currentMove, scaledBonus * 215 / 32768);
 
         if (type_of(pos.piece_on(prevSq)) != PAWN && ((ss - 1)->currentMove).type_of() != PROMOTION)
             sharedHistory.pawn_entry(pos)[pos.piece_on(prevSq)][prevSq] << scaledBonus * 324 / 8192;
@@ -2030,7 +2063,7 @@ void update_all_stats(const Position& pos,
     // Extra penalty for a quiet early move that was not a TT move in
     // previous ply when it gets refuted.
     if (prevSq != SQ_NONE && ((ss - 1)->moveCount == 1 + (ss - 1)->ttHit) && !pos.captured_piece())
-        update_continuation_histories(ss - 1, pos.piece_on(prevSq), prevSq, -malus * 713 / 1024);
+        update_continuation_histories(workerThread, ss - 1, pos.piece_on(prevSq), prevSq, -malus * 713 / 1024);
 
     // Decrease stats for all non-best capture moves
     for (Move move : capturesSearched)
@@ -2044,7 +2077,7 @@ void update_all_stats(const Position& pos,
 
 // Updates the continuation histories for the move pairs formed by
 // the current move and the moves played in previous plies.
-void update_continuation_histories(Stack* ss, Piece pc, Square to, int bonus) {
+void update_continuation_histories(Search::Worker& w, Stack* ss, Piece pc, Square to, int bonus) {
     static constexpr std::array<ConthistBonus, 6> conthist_bonuses = {
       {{1, 520}, {2, 390}, {3, 145}, {4, 251}, {5, 66}, {6, 209}}};
 
@@ -2060,6 +2093,8 @@ void update_continuation_histories(Stack* ss, Piece pc, Square to, int bonus) {
 
         if (((ss - i)->currentMove).is_ok())
         {
+            w.continuationHistoryUsed[(ss - i)->continuationHistory - &w.continuationHistory[0][0][0][0]] =
+              true;
             auto& historyEntry = (*(ss - i)->continuationHistory)[pc][to];
             if (historyEntry > 0)
                 positiveCount++;
@@ -2076,12 +2111,15 @@ void update_quiet_histories(
   const Position& pos, Stack* ss, Search::Worker& workerThread, Move move, int bonus) {
 
     Color us = pos.side_to_move();
-    workerThread.mainHistory[us][move.raw()] << bonus;  // Untuned to prevent duplicate effort
+    workerThread.update_main_history(us, move, bonus);  // Untuned to prevent duplicate effort
 
     if (ss->ply < LOW_PLY_HISTORY_SIZE)
+    {
+        workerThread.lowPlyHistoryUsed[ss->ply][move.raw() / 64] = true;
         workerThread.lowPlyHistory[ss->ply][move.raw()] << bonus * 712 / 1024;
+    }
 
-    update_continuation_histories(ss, pos.moved_piece(move), move.to_sq(), bonus * 750 / 1024);
+    update_continuation_histories(workerThread, ss, pos.moved_piece(move), move.to_sq(), bonus * 750 / 1024);
 
     workerThread.sharedHistory.pawn_entry(pos)[pos.moved_piece(move)][move.to_sq()]
       << bonus * (bonus > -4 ? 1104 : 459) / 1024;
@@ -2137,6 +2175,15 @@ void SearchManager::check_time(Search::Worker& worker) {
 
     // When using nodes, ensure checking rate is not lower than 0.1% of nodes
     callsCnt = worker.limits.nodes ? std::min(512, int(worker.limits.nodes / 1024)) : 512;
+
+    // peck-engine: a search limited by nodes alone has no use for the clock, and
+    // a short one would read it at every node.
+    if (worker.limits.nodes && !worker.limits.use_time_management() && !worker.limits.movetime)
+    {
+        if (!ponder && worker.threads.nodes_searched() >= worker.limits.nodes)
+            worker.threads.stop = true;
+        return;
+    }
 
     static TimePoint lastInfoTime = now();
 
